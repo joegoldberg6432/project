@@ -1,0 +1,67 @@
+# NORDVEX RSI Screener
+
+A real-time, read-only crypto spot-market RSI dashboard.
+
+## Runtime
+- Node.js 20+
+- Express static/API server and browser WebSocket gateway
+- MEXC public Spot REST market data; no exchange API key or account connection
+- Wilder RSI-14 on 1m, 5m, 15m, 1h, 4h, 1d and 1w candles; 12h, 2d and 3d are aggregated from 4h/daily candles
+- Universe: **every enabled MEXC USDT spot pair with 24h volume** (~1,300 coins), not just the top 100
+- Market cap: MEXC has none, so it comes from CoinGecko (CoinPaprika fallback), matched by ticker with a price sanity check, shown as supply × live MEXC price. UI: **MCAP** filter tiers (plus 24h volume and 24h change filters), MCAP column, **X axis → Market Cap**, MCAP min/max on alerts. Optional env: `COINMARKETCAP_API_KEY` (preferred: whole list in one call, refreshed hourly), `COINGECKO_API_KEY`, `MCAP_PAGES` (250 coins per page, default 8), `MCAP_REFRESH_MIN` (default 30)
+- Refresh timeline (chip above the chart → window): last/next refresh of coin list, prices, open interest, market cap, and every coin added to / delisted from MEXC (`/api/timeline`; yellow-ringed dots = added in the last 24h)
+- Auto-save: timeframe, market, X axis, filters, zone chips, table chips and sorting are remembered per device. Futures only is one server-side switch (toolbar button) for the screener and all alerts
+- Every deploy gets a build id; `index.html` is never cached and scripts carry `?v=BUILD`, so the website and the installed app always match (open pages reload themselves after a deploy)
+- Open interest (USD) from MEXC USDT-margined futures: `holdVol × contractSize × fairPrice`, matched to spot by base coin. Coins without a perpetual show no OI. UI: **Market → OI Top 50/100/200**, **X axis → Open Interest**, OI column in the table
+- Scatter background: procedural canvas "tunnel" animation (`public/bg.js`); respects `prefers-reduced-motion`, pauses when hidden
+- How it stays inside MEXC's limits (300 weight / 10s per IP, 429s risk an IP ban):
+  - one shared pacer for all spot REST calls (`MEXC_RATE`, default 15 weight/s) and a hard back-off on any 429/418
+  - the 24h ticker (every 15s) updates each coin's latest candle, so RSI moves live for all coins and timeframes without re-downloading candles
+  - candles are re-fetched only when a period closes; first load fills 4h → 1h → 1d → 15m → 1w → 5m → 1m (about 10 min for everything, the default 4H view is ready in ~2 min)
+  - every coin has every timeframe: exact 1m/5m candles are re-downloaded on each close for the most liquid coins (`SCREENER_1M_COINS`=150, `SCREENER_5M_COINS`=500); the rest are seeded once, built from the 15s ticker and fully re-synced every `SCREENER_1M_RESYNC_MIN`=15 / `SCREENER_5M_RESYNC_MIN`=30 minutes
+- External alerts are sent only when a candle closes across the configured RSI threshold
+
+## Run
+```bash
+npm install
+npm start
+```
+
+## Screener controls
+- **Scatter zoom / pan**: mouse wheel, pinch, double-click or the +/−/⤢ buttons zoom; drag to move. Zoom is semantic, so coin names appear as you zoom into a cluster. Tap/click a dot to open the coin. *Reset view* restores everything.
+- **Sortable table**: click any column header (Price, 1h %, 24h %, OI and every RSI timeframe 1m → 1W). First click = highest first, second = lowest first, third = clear. Coins with no data for that timeframe always sort last.
+- **Coin drawer chart**: candlesticks + volume + RSI(14) pane, live every 5s, intervals 1m–1W. Opens on the timeframe you are sorting by. Data comes from `/api/klines` (cached 4s, coalesced, per-IP limited, shares the MEXC request pacer). Chart library: TradingView Lightweight Charts (Apache-2.0, vendored in `public/vendor`).
+- **New-coin sound**: the server re-reads the MEXC listing every `UNIVERSE_REFRESH_MS` (default 120000) and pushes a `newcoin` event when a symbol appears that it has not seen before; the page plays a chime and shows a toast. Toggle with the 🔊 button. Browsers only allow audio after the first tap on the page.
+
+## Optional tuning variables
+`SCREENER_MAX_COINS` (`all` by default; the old `SCREENER_COINS` cap is ignored), `SCREENER_MIN_VOLUME` (24h USDT volume floor, default 0), `MEXC_RATE`, `SCREENER_1M_COINS`, `SCREENER_5M_COINS`, `UNIVERSE_REFRESH_MS`, `MEXC_REST_URL`, `MEXC_FUTURES_URL`.
+
+## Alerts and the installable web app
+Alerts are rules you create in the **Alerts** panel (PIN protected) and are evaluated on the server, so they fire while your phone is locked:
+timeframe + "RSI crosses above/below N" (live, or confirmed on bar close), coin scope (all / OI top 50-200 / top 60 / your own list), minimum 24h volume,
+cooldown per coin, and an optional **volume filter**: the last *closed* bar of a chosen timeframe must have volume >= x times its SMA(n) (same maths as the MA line on the chart).
+Delivery: Telegram, Web Push notifications (works with the app closed) and a toast + sound when the page is open. Many hits in one cycle are sent as one digest message.
+
+Railway variables:
+- `TELEGRAM_BOT_TOKEN`, `TELEGRAM_CHAT_ID` - Telegram delivery (press Start on your bot first; the chat id must be yours, not the bot's)
+- `ALERT_PIN` - required: the PIN that unlocks the Alerts panel (the site itself is public)
+- `VAPID_PUBLIC_KEY`, `VAPID_PRIVATE_KEY`, `VAPID_SUBJECT` - Web Push identity (generate once with `npx web-push generate-vapid-keys`; changing them invalidates existing subscriptions)
+- `DATA_DIR` - optional folder (a Railway Volume mount) for `alerts.json`; without it alerts live on the container disk and the browser re-sends its backup copy after a redeploy
+- `WHATSAPP_ACCESS_TOKEN`, `WHATSAPP_PHONE_NUMBER_ID`, `WHATSAPP_TO` - optional WhatsApp Cloud API channel
+
+Install: Android/desktop Chrome show an **Install** button; on iPhone use Share > Add to Home Screen, open the app from the home screen, then tap *Enable* in the Alerts panel (iOS only allows push for installed web apps).
+
+## Endpoints
+- GET /api/health
+- GET /api/config
+- GET /api/market/universe
+- GET /api/market/snapshot
+- GET /api/market/scan
+- GET /api/backtest?symbol=BTCUSDT
+- WebSocket /ws
+
+## Notes
+- Market data is read-only. No order placement, wallet access, or account API keys.
+- RSI threshold notifications describe indicator conditions; they are not buy/sell recommendations.
+- Historical RSI illustration excludes fees and slippage. It is not a prediction.
+- Watchlist and alert preferences are stored in the user's browser.
